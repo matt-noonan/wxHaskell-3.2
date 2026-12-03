@@ -4,6 +4,10 @@
 class wxManagedPtr;
 #include "wxc/wxc_types.h"
 #include "wxc/managed.h"
+#include "wx/thread.h"
+
+#include <mutex>
+#include <vector>
 
 
 /*-----------------------------------------------------------------------------
@@ -34,6 +38,11 @@ public:
   void NoFinalize()
   {
     finalizer = NULL;
+  }
+
+  bool NeedsFinalize()
+  {
+    return ptr!=NULL && finalizer!=NULL;
   }
 
   void Finalize()
@@ -97,10 +106,54 @@ EWXWEXPORT(void,wxManagedPtr_Delete)(wxManagedPtr* self)
   }
 }
 
+/*-----------------------------------------------------------------------------
+  GHC runs the finalizers of managed pointers (deleteManagedPtr, below) on its
+  own threads, but wx objects may only be deleted on the main thread: deleting
+  one elsewhere races with the GUI (wx's reference counts, caches and the
+  native objects behind it). So a finalizer off the main thread queues the
+  pointer, and the main thread deletes the queue: at its next event (CallAfter)
+  or at the next finalizer that runs on it, whichever comes first.
+-----------------------------------------------------------------------------*/
+static std::mutex                 pendingMutex;
+static std::vector<wxManagedPtr*> pendingDeletes;
+static bool                       drainScheduled = false;
+
+static void deletePending()
+{
+  std::vector<wxManagedPtr*> batch;
+  {
+    std::lock_guard<std::mutex> lock(pendingMutex);
+    batch.swap(pendingDeletes);
+    drainScheduled = false;
+  }
+  for (wxManagedPtr* mp : batch) {
+    delete mp;
+  }
+}
+
 static void _cdecl deleteManagedPtr(wxManagedPtr* mp)
 {
-  if (mp!=NULL) {
+  if (mp==NULL) return;
+
+  if (wxIsMainThread()) {
     delete mp;
+    deletePending();
+    return;
+  }
+
+  /* A pointer whose finalizer is off (or done) deletes nothing of wx's. */
+  if (!mp->NeedsFinalize()) {
+    delete mp;
+    return;
+  }
+
+  std::lock_guard<std::mutex> lock(pendingMutex);
+  pendingDeletes.push_back(mp);
+  /* Without an app (before it starts, or after it ends) the queue waits for a
+     finalizer on the main thread, or is never deleted: at exit, that's fine. */
+  if (!drainScheduled && wxTheApp != NULL) {
+    drainScheduled = true;
+    wxTheApp->CallAfter(&deletePending);
   }
 }
 
