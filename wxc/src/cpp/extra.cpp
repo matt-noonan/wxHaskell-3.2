@@ -1814,9 +1814,12 @@ EWXWEXPORT(int,wxTextCtrl_EmulateKeyPress)(wxTextCtrl* self,wxKeyEvent* keyevent
 }
 
 
+// A copy, which the caller deletes (wxTextAttr_Delete): wxHaskell's font,
+// textColor and textBgcolor getters do. Returning the control's own style
+// had them delete a member of the control, aborting in malloc.
 EWXWEXPORT(void*,wxTextCtrl_GetDefaultStyle)(wxTextCtrl* self)
 {
-    return (void*)& self->GetDefaultStyle();
+    return (void*) new wxTextAttr(self->GetDefaultStyle());
 }
 
 EWXWEXPORT(wxString*,wxTextCtrl_GetRange)(wxTextCtrl* self,long from,long to)
